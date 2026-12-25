@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Twiggy Genie</title>
+<style>
+body{font-family:Arial;margin:20px;background:#fff8f0}
+h1{color:#e65100}
+.card{background:white;border:1px solid #ddd;border-radius:10px;padding:12px;margin:8px 0}
+.rest{cursor:pointer}
+button{background:#e65100;color:white;border:none;border-radius:6px;padding:7px 14px;cursor:pointer;margin:3px}
+#search,#chat{padding:9px;width:320px;border:1px solid #ccc;border-radius:6px}
+#msg{font-weight:bold;color:green}
+#reply{background:#fff3e0;border-radius:10px;padding:12px;margin:8px 0}
+small{color:#777}
+</style>
+</head>
+<body>
+<h1>Twiggy Genie</h1>
+
+<div id="reply">Genie: Enna saapda venum? Eg: spicy veg under 300, no peanut</div>
+<input id="chat" placeholder="Ask Genie... spicy veg under 300">
+<button onclick="askGenie()">Ask</button>
+<div id="suggestions"></div>
+<hr>
+
+<input id="search" placeholder="Search restaurant... eg: Chaat" oninput="searchRest()">
+<label><input type="checkbox" id="veg" onchange="showMenu()"> Veg Only</label>
+
+<p><b>Cart:</b> <span id="count">0</span></p>
+<div id="cart"></div>
+<p><b>Total: Rs.<span id="total">0</span></b></p>
+<button onclick="placeOrder()">Place Order</button>
+<button onclick="clearCart()">Clear Cart</button>
+<button onclick="location.reload()">Restaurants</button>
+<p id="msg"></p>
+<hr>
+<div id="list">Loading...</div>
+
+<script>
+let cart=[], total=0, allRest=[], currentMenu=[];
+let list=document.getElementById("list");
+
+fetch("http://127.0.0.1:8000/api/restaurants")
+.then(r=>r.json())
+.then(data=>{ allRest=data; showRest(data); })
+.catch(e=>{ list.innerHTML="Error: "+e; });
+
+function dishCard(d){
+  let safeName=d.name.replace(/'/g,"");
+  let html='<div class="card"><b>'+d.name+"</b>";
+  if(d.restaurant_name) html+=" <small>"+d.restaurant_name+"</small>";
+  html+="<br>"+d.veg_type+" | Rs."+d.price+" | Rating: "+d.rating;
+  if(d.eta_minutes) html+=" | ETA: "+d.eta_minutes+" min";
+  html+='<br><button onclick="add(\''+d.id+'\',\''+safeName+'\','+d.price+')">Add</button></div>';
+  return html;
+}
+
+function askGenie(){
+  let message=document.getElementById("chat").value;
+  document.getElementById("reply").innerText="Genie thinking...";
+  fetch("http://127.0.0.1:8000/api/agent/chat",{
+    method:"POST",
+    headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({message:message})
+  })
+  .then(r=>r.json())
+  .then(data=>{
+    let trace=data.tool_calls.map(t=>"Tool: "+t.tool).join(" | ");
+    document.getElementById("reply").innerHTML="Genie: "+data.reply+"<br><small>"+trace+"</small>";
+    document.getElementById("suggestions").innerHTML=data.suggestions.map(dishCard).join("");
+  })
+  .catch(e=>{ document.getElementById("reply").innerText="Error: "+e; });
+}
+
+function showRest(data){
+  if(data.length==0){ list.innerHTML="No restaurant found"; return; }
+  let html="";
+  data.forEach(x=>{
+    html+='<div class="card rest" onclick="menu(\''+x.id+'\')">';
+    html+="<b>"+x.name+" ("+x.id+")</b><br>Rating: "+x.rating+"</div>";
+  });
+  list.innerHTML=html;
+}
+
+function searchRest(){
+  let q=document.getElementById("search").value.toLowerCase();
+  showRest(allRest.filter(x=>x.name.toLowerCase().includes(q)));
+}
+
+function menu(id){
+  list.innerHTML="Loading menu...";
+  fetch("http://127.0.0.1:8000/api/restaurants/"+id+"/menu")
+  .then(r=>r.json())
+  .then(data=>{ currentMenu=data; showMenu(); })
+  .catch(e=>{ list.innerHTML="Error: "+e; });
+}
+
+function showMenu(){
+  if(currentMenu.length==0) return;
+  let vegOnly=document.getElementById("veg").checked;
+  let data=currentMenu.filter(d=>!vegOnly || d.veg_type=="veg");
+  list.innerHTML="<h2>Menu</h2>"+data.map(dishCard).join("");
+}
+
+function updateCart(){
+  document.getElementById("count").innerText=cart.length;
+  document.getElementById("total").innerText=total;
+  document.getElementById("cart").innerHTML=cart.join("<br>");
+}
+
+function add(id,name,price){
+  fetch("http://127.0.0.1:8000/api/cart/add",{
+    method:"POST",
+    headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({dish_id:id,qty:1})
+  })
+  .then(r=>r.json())
+  .then(data=>{
+    if(data.detail){ document.getElementById("msg").innerText=data.detail; return; }
+    cart.push(name+" - Rs."+price); total+=price; updateCart();
+    document.getElementById("msg").innerText="Added: "+name;
+  })
+  .catch(e=>{ document.getElementById("msg").innerText="Error: "+e; });
+}
+
+function clearCart(){
+  fetch("http://127.0.0.1:8000/api/cart",{method:"DELETE"})
+  .then(r=>r.json())
+  .then(data=>{ cart=[]; total=0; updateCart();
+    document.getElementById("msg").innerText="Cart cleared"; });
+}
+
+function placeOrder(){
+  if(cart.length==0){
+    document.getElementById("msg").innerText="Cart empty. First Add pannu.";
+    return;
+  }
+  if(total>2000 && !confirm("Total Rs."+total+" above 2000. Confirm?")) return;
+  if(!confirm("Order confirm? Total Rs."+total)) return;
+  fetch("http://127.0.0.1:8000/api/orders/preview",{method:"POST"})
+  .then(r=>r.json())
+  .then(p=>fetch("http://127.0.0.1:8000/api/orders",{
+    method:"POST",
+    headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({confirmation_id:p.confirmation_id})
+  }))
+  .then(r=>r.json())
+  .then(data=>{
+    document.getElementById("msg").innerText=
+      "Order placed! ID: "+data.id+" | Total: Rs."+data.total+" | Status: "+data.status;
+    cart=[]; total=0; updateCart();
+  })
+  .catch(e=>{ document.getElementById("msg").innerText="Error: "+e; });
+}
+</script>
+</body>
+</html>
